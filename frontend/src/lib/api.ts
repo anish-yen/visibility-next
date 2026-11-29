@@ -62,6 +62,22 @@ export function startCheckout(body: {
   });
 }
 
+export type ManualAuditInput = {
+  primary_domain: string;
+  competitor_domains: string[];
+  category: string;
+  answer_source_label: string;
+  entries: { question: string; answer: string }[];
+};
+
+/** Private: only MANUAL_IMPORT_EMAILS can use it; the backend 404s for others. */
+export function createManualAudit(body: ManualAuditInput) {
+  return apiFetch<AuditSummary>("/audits/manual", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
 export function generateBrief(auditId: string, recommendationId: string) {
   return apiFetch<{ recommendation_id: string; brief: { title: string; body: string } }>(
     `/audits/${auditId}/recommendations/${recommendationId}/brief`,

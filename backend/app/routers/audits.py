@@ -16,6 +16,7 @@ from app.schemas_audit import (
     CompetitorScoreOut,
     CycleSummaryOut,
     ContentBriefOut,
+    ManualAuditCreateBody,
     PromptRowOut,
     RecommendationOut,
     RewriteArtifactOut,
@@ -34,7 +35,13 @@ def _is_qa_whitelisted(request: Request) -> bool:
     return bool(email) and email in get_settings().qa_bypass_emails
 
 
-async def _reject_non_public_domains(body: AuditCreateBody) -> None:
+def _may_import_manually(request: Request) -> bool:
+    user = getattr(request.state, "user", None) or {}
+    email = str(user.get("email") or "").strip().lower()
+    return bool(email) and email in get_settings().manual_import_emails
+
+
+async def _reject_non_public_domains(body: AuditCreateBody | ManualAuditCreateBody) -> None:
     """Refuse internal/loopback/metadata addresses up front.
 
     The crawler refuses them anyway (see services/safe_fetch.py), but checking
@@ -134,6 +141,41 @@ async def create_audit(request: Request, body: AuditCreateBody) -> AuditSummaryO
     return _to_summary(state)
 
 
+@router.post("/audits/manual", response_model=AuditSummaryOut, status_code=201)
+async def create_manual_audit(request: Request, body: ManualAuditCreateBody) -> AuditSummaryOut:
+    """Private: build an audit from ChatGPT answers the owner pasted in.
+
+    Only for MANUAL_IMPORT_EMAILS; everyone else gets a 404 so the route stays
+    unadvertised. Runs the real crawler, scoring and recommendations with no
+    Gemini call, no payment and no Stripe request.
+    """
+    uid = getattr(request.state, "user_id", None)
+    if not uid:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+    if not _may_import_manually(request):
+        raise HTTPException(status_code=404, detail="Not Found")
+
+    await _reject_non_public_domains(body)
+    category = " ".join(body.category.split())
+    label = " ".join(body.answer_source_label.split())
+    state = audit_store.create_audit(
+        uid,
+        body.primary_domain,
+        body.competitor_domains,
+        category,
+        crawl_summary=audit_pipeline.manual_import_summary(label, category),
+    )
+    asyncio.create_task(
+        audit_pipeline.run_manual_audit(
+            state.id,
+            category=category,
+            entries=[e.model_dump() for e in body.entries],
+            answer_source_label=label,
+        )
+    )
+    return _to_summary(state)
+
+
 @router.post("/checkout", response_model=CheckoutResponseOut)
 async def start_checkout(request: Request, body: AuditCreateBody) -> CheckoutResponseOut:
     """Single entry point the frontend uses to start an audit. QA-whitelisted
@@ -227,6 +269,11 @@ async def generate_brief(
     _require_owner(request, a)
     if a.status != "completed":
         raise HTTPException(status_code=400, detail="Audit is not complete")
+    if audit_pipeline.is_manual_import(a):
+        raise HTTPException(
+            status_code=409,
+            detail="AI content briefs are turned off for manually imported audits.",
+        )
 
     rec = next((r for r in a.recommendations if r.get("id") == recommendation_id), None)
     if not rec:
@@ -268,7 +315,11 @@ async def run_cycle_endpoint(
     request: Request, audit_id: str, background_tasks: BackgroundTasks
 ) -> dict:
     """Kick off one agentic-loop cycle in the background."""
-    _owned_audit(request, audit_id)
+    if audit_pipeline.is_manual_import(_owned_audit(request, audit_id)):
+        raise HTTPException(
+            status_code=409,
+            detail="Cycles call AI engines, so they are turned off for manually imported audits.",
+        )
     background_tasks.add_task(
         loop_runner.run_cycle, audit_id, cycle_store.get_cycle_store()
     )

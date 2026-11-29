@@ -117,6 +117,8 @@ def create_audit(
     primary_domain: str,
     competitor_domains: list[str],
     industry: str | None,
+    *,
+    crawl_summary: dict[str, Any] | None = None,
 ) -> AuditState:
     state = AuditState(
         id=str(uuid.uuid4()),
@@ -132,7 +134,7 @@ def create_audit(
         competitor_scores=[],
         prompts=[],
         recommendations=[],
-        crawl_summary={},
+        crawl_summary=dict(crawl_summary or {}),
         created_at=_iso(),
     )
     _save(state)

@@ -14,6 +14,29 @@ class AuditCreateBody(BaseModel):
         return [str(x).strip() for x in v if str(x).strip()][:3]
 
 
+class ManualAnswerIn(BaseModel):
+    question: str = Field(..., min_length=3, max_length=300)
+    answer: str = Field(..., min_length=1, max_length=20000)
+    intent: str | None = Field(default=None, max_length=40)
+
+
+class ManualAuditCreateBody(BaseModel):
+    """Owner-only audit from answers copied out of ChatGPT by hand."""
+
+    primary_domain: str = Field(..., min_length=1, max_length=512)
+    competitor_domains: list[str] = Field(default_factory=list)
+    category: str = Field(..., min_length=2, max_length=120)
+    answer_source_label: str = Field(default="ChatGPT Pro", min_length=2, max_length=60)
+    entries: list[ManualAnswerIn] = Field(..., min_length=1, max_length=30)
+
+    @field_validator("competitor_domains", mode="before")
+    @classmethod
+    def at_most_three_competitors(cls, v: object) -> list[str]:
+        if not isinstance(v, list):
+            return []
+        return [str(x).strip() for x in v if str(x).strip()][:3]
+
+
 class CompetitorScoreOut(BaseModel):
     domain: str
     score: float

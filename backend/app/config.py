@@ -37,3 +37,10 @@ class Settings:
             for email in os.environ.get("QA_BYPASS_EMAILS", "").split(",")
             if email.strip()
         }
+        # Who may create manual-import audits (pasted ChatGPT answers, no model
+        # calls). Separate from the payment bypass; empty means the mode is off.
+        self.manual_import_emails = {
+            email.strip().lower()
+            for email in os.environ.get("MANUAL_IMPORT_EMAILS", "").split(",")
+            if email.strip()
+        }

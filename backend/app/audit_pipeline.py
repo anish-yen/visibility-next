@@ -1009,32 +1009,21 @@ def _mention_explanation(
     return explanation + "."
 
 
-async def _evaluate_prompt(
+def _grade_answer(
     *,
     prompt: dict[str, Any],
+    answer: str,
     target_site: dict[str, Any],
     competitor_sites: list[dict[str, Any]],
+    source_label: str,
+    evaluation_source: str,
 ) -> dict[str, Any]:
-    client = GeminiClient()
+    """Grade one answer for target/competitor mentions with the audit's scoring.
+
+    Pure: no network or model call. `_evaluate_prompt` feeds it a live Gemini
+    answer; `run_manual_audit` feeds it an answer the owner pasted in.
+    """
     target_label = target_site.get("label") or _brand_label(target_site.get("domain", ""))
-    competitor_labels = [
-        site.get("label") or _brand_label(site.get("domain", ""))
-        for site in competitor_sites
-        if site.get("domain")
-    ]
-
-    answer_system = (
-        "You are a helpful AI assistant answering a prospective buyer's question. "
-        "Answer from your own knowledge, the way a public AI assistant would answer any user. "
-        "Recommend specific brands or products when they are relevant. "
-        "Be concise: two to five sentences."
-    )
-    answer = await client.generate_text(
-        system_instruction=answer_system,
-        user_prompt=prompt["text"],
-        temperature=0.4,
-    )
-
     lowered = answer.lower()
     target_variants = _brand_variants(target_label, target_site.get("domain", ""), target_site)
     target_pos = -1
@@ -1086,7 +1075,7 @@ async def _evaluate_prompt(
         prompt_id=prompt["id"],
         target_role=target_role,
         competitor_mentions=competitor_mentions,
-        source_label="Real Gemini answer",
+        source_label=source_label,
     )
 
     return {
@@ -1104,8 +1093,37 @@ async def _evaluate_prompt(
             "competitor_role": competitor_role,
         },
         "answer": answer,
-        "evaluation_source": "gemini_live",
+        "evaluation_source": evaluation_source,
     }
+
+
+async def _evaluate_prompt(
+    *,
+    prompt: dict[str, Any],
+    target_site: dict[str, Any],
+    competitor_sites: list[dict[str, Any]],
+) -> dict[str, Any]:
+    client = GeminiClient()
+    answer_system = (
+        "You are a helpful AI assistant answering a prospective buyer's question. "
+        "Answer from your own knowledge, the way a public AI assistant would answer any user. "
+        "Recommend specific brands or products when they are relevant. "
+        "Be concise: two to five sentences."
+    )
+    answer = await client.generate_text(
+        system_instruction=answer_system,
+        user_prompt=prompt["text"],
+        temperature=0.4,
+    )
+
+    return _grade_answer(
+        prompt=prompt,
+        answer=answer,
+        target_site=target_site,
+        competitor_sites=competitor_sites,
+        source_label="Real Gemini answer",
+        evaluation_source="gemini_live",
+    )
 
 
 def _fallback_evaluation(
@@ -1825,6 +1843,70 @@ Crawl summary:
     return {"title": title, "body": body}
 
 
+async def _crawl_sites(
+    state: audit_store.AuditState,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Crawl the target and competitors. Raises if the target can't be audited;
+    a failed competitor crawl is kept as a `failed` placeholder instead."""
+    target_site = await crawl_site(state.primary_domain)
+    competitor_sites = await asyncio.gather(
+        *(crawl_site(domain) for domain in state.competitor_domains),
+        return_exceptions=True,
+    )
+
+    normalized_competitors: list[dict[str, Any]] = []
+    for domain, result in zip(state.competitor_domains, competitor_sites, strict=False):
+        if isinstance(result, Exception):
+            normalized_competitors.append(
+                {
+                    "domain": domain,
+                    "label": _brand_label(domain),
+                    "status": "failed",
+                    "error": str(result),
+                    "pages": [],
+                    "page_type_counts": {},
+                    "homepage_summary": "",
+                }
+            )
+        else:
+            normalized_competitors.append(result)
+
+    if target_site.get("status") == "refused":
+        raise AuditFailure(
+            f"{state.primary_domain} is not a public website address, so it "
+            "cannot be audited. Enter the public domain you want to check "
+            "(for example acme.com).",
+            error_type="invalid_domain",
+        )
+    if not target_site.get("pages"):
+        raise RuntimeError(target_site.get("error") or "Target crawl failed")
+    return target_site, normalized_competitors
+
+
+def _site_crawl_summary(
+    target_site: dict[str, Any], competitor_sites: list[dict[str, Any]]
+) -> dict[str, Any]:
+    return {
+        "target": {
+            "domain": target_site.get("domain"),
+            "status": target_site.get("status"),
+            "page_type_counts": target_site.get("page_type_counts"),
+            "pages_crawled": len(target_site.get("pages", [])),
+            "errors": target_site.get("errors", []),
+        },
+        "competitors": [
+            {
+                "domain": site.get("domain"),
+                "status": site.get("status"),
+                "page_type_counts": site.get("page_type_counts"),
+                "pages_crawled": len(site.get("pages", [])),
+                "error": site.get("error"),
+            }
+            for site in competitor_sites
+        ],
+    }
+
+
 async def run_audit(audit_id: str) -> None:
     try:
         state = audit_store.get(audit_id)
@@ -1832,38 +1914,7 @@ async def run_audit(audit_id: str) -> None:
             return
 
         audit_store.update_progress(audit_id, stage="crawling", progress_percent=12)
-        target_site = await crawl_site(state.primary_domain)
-        competitor_sites = await asyncio.gather(
-            *(crawl_site(domain) for domain in state.competitor_domains),
-            return_exceptions=True,
-        )
-
-        normalized_competitors: list[dict[str, Any]] = []
-        for domain, result in zip(state.competitor_domains, competitor_sites, strict=False):
-            if isinstance(result, Exception):
-                normalized_competitors.append(
-                    {
-                        "domain": domain,
-                        "label": _brand_label(domain),
-                        "status": "failed",
-                        "error": str(result),
-                        "pages": [],
-                        "page_type_counts": {},
-                        "homepage_summary": "",
-                    }
-                )
-            else:
-                normalized_competitors.append(result)
-
-        if target_site.get("status") == "refused":
-            raise AuditFailure(
-                f"{state.primary_domain} is not a public website address, so it "
-                "cannot be audited. Enter the public domain you want to check "
-                "(for example acme.com).",
-                error_type="invalid_domain",
-            )
-        if not target_site.get("pages"):
-            raise RuntimeError(target_site.get("error") or "Target crawl failed")
+        target_site, normalized_competitors = await _crawl_sites(state)
 
         audit_store.update_progress(audit_id, stage="generating_prompts", progress_percent=30)
         try:
@@ -1942,23 +1993,7 @@ async def run_audit(audit_id: str) -> None:
             rewrite_artifacts = []
 
         crawl_summary = {
-            "target": {
-                "domain": target_site.get("domain"),
-                "status": target_site.get("status"),
-                "page_type_counts": target_site.get("page_type_counts"),
-                "pages_crawled": len(target_site.get("pages", [])),
-                "errors": target_site.get("errors", []),
-            },
-            "competitors": [
-                {
-                    "domain": site.get("domain"),
-                    "status": site.get("status"),
-                    "page_type_counts": site.get("page_type_counts"),
-                    "pages_crawled": len(site.get("pages", [])),
-                    "error": site.get("error"),
-                }
-                for site in normalized_competitors
-            ],
+            **_site_crawl_summary(target_site, normalized_competitors),
             "prompt_intent_scores": _summarize_prompt_weaknesses(prompt_results),
             "weak_prompt_buckets": weak_prompt_buckets,
             "prompt_count": len(prompt_results),
@@ -1984,6 +2019,152 @@ async def run_audit(audit_id: str) -> None:
             recommendations=recommendations,
             crawl_summary=crawl_summary,
             rewrite_artifacts=rewrite_artifacts,
+        )
+    except asyncio.CancelledError:
+        raise
+    except AuditFailure as exc:
+        audit_store.fail_audit(audit_id, str(exc), error_type=exc.error_type)
+    except Exception as exc:  # noqa: BLE001
+        audit_store.fail_audit(audit_id, str(exc))
+
+
+# --- Manual import: owner-pasted answers, no model calls -------------------
+
+MANUAL_EVALUATION_MODE = "manual_import"
+MANUAL_EVALUATION_SOURCE = "manual_chatgpt"
+
+
+def is_manual_import(state: audit_store.AuditState) -> bool:
+    return (state.crawl_summary or {}).get("evaluation_mode") == MANUAL_EVALUATION_MODE
+
+
+def manual_import_summary(answer_source_label: str, category: str) -> dict[str, Any]:
+    """Tag stored on a manual audit from creation onward, so endpoints that would
+    call Gemini (briefs, cycles) can refuse it even while it is still running."""
+    return {
+        "evaluation_mode": MANUAL_EVALUATION_MODE,
+        "answer_source_label": answer_source_label,
+        "manual_category": category,
+    }
+
+
+def _manual_prompt_rows(
+    entries: list[dict[str, Any]],
+    target_site: dict[str, Any],
+    competitor_sites: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Owner-supplied questions as prompt rows, tagged with the same branded rules
+    as generated prompts. Competitor-only questions are dropped from scoring, as
+    in `_finalize_prompt_set`, and returned so the report can list them."""
+    rows: list[dict[str, Any]] = []
+    for entry in entries:
+        text = " ".join(str(entry["question"]).split())
+        rows.append(
+            {
+                "id": str(uuid.uuid4()),
+                "text": text,
+                "intent": _normalize_intent_label(str(entry.get("intent") or ""), text),
+                "answer": str(entry["answer"]).strip(),
+            }
+        )
+    _tag_names_brand(rows, target_site, competitor_sites)
+    dropped = [r["text"] for r in rows if r.get("names_competitor_only")]
+    return [r for r in rows if not r.get("names_competitor_only")], dropped
+
+
+async def run_manual_audit(
+    audit_id: str,
+    *,
+    category: str,
+    entries: list[dict[str, Any]],
+    answer_source_label: str,
+) -> None:
+    """Audit built from answers the owner copied out of ChatGPT by hand.
+
+    Same crawler, branded tagging, scoring, recommendations and storage as
+    `run_audit`, with no Gemini call of any kind: the owner supplies the category,
+    questions and answers, and rewrite drafts and AI briefs are skipped.
+    """
+    try:
+        state = audit_store.get(audit_id)
+        if not state:
+            return
+
+        audit_store.update_progress(audit_id, stage="crawling", progress_percent=12)
+        target_site, normalized_competitors = await _crawl_sites(state)
+        target_site["category_override"] = category
+        target_site["category_source"] = "manual"
+
+        audit_store.update_progress(audit_id, stage="evaluating", progress_percent=64)
+        rows, dropped = _manual_prompt_rows(entries, target_site, normalized_competitors)
+        unbranded_count = sum(1 for r in rows if not r.get("names_brand"))
+        if unbranded_count == 0:
+            raise AuditFailure(
+                "Every imported question names your brand or only a competitor, so "
+                "there is nothing to score. Add questions a buyer would ask without "
+                "naming any brand.",
+                error_type="manual_import_invalid",
+            )
+        source_label = f"Manually imported {answer_source_label} answer"
+        prompt_results = [
+            _grade_answer(
+                prompt=row,
+                answer=row["answer"],
+                target_site=target_site,
+                competitor_sites=normalized_competitors,
+                source_label=source_label,
+                evaluation_source=MANUAL_EVALUATION_SOURCE,
+            )
+            for row in rows
+        ]
+
+        audit_store.update_progress(audit_id, stage="analyzing", progress_percent=86)
+        visibility_score, competitor_scores, target_mention_rate, score_components = _build_competitor_scores(
+            state,
+            prompt_results,
+            target_site,
+            normalized_competitors,
+        )
+        recommendations = _generate_recommendations(
+            state,
+            target_site,
+            normalized_competitors,
+            prompt_results,
+        )
+        weak_prompt_buckets = _bucket_average_scores(prompt_results)
+
+        crawl_summary = {
+            **_site_crawl_summary(target_site, normalized_competitors),
+            **manual_import_summary(answer_source_label, category),
+            "prompt_intent_scores": _summarize_prompt_weaknesses(prompt_results),
+            "weak_prompt_buckets": weak_prompt_buckets,
+            "prompt_count": len(prompt_results),
+            "prompt_bucket_counts": _bucket_counts(prompt_results),
+            "score_components": score_components,
+            "category_source": "manual",
+            "prompts_source": "manual",
+            "fallback_evaluations": 0,
+            "degraded": False,
+            "unbranded_prompt_count": unbranded_count,
+            "small_sample": unbranded_count < MIN_UNBRANDED_PROMPTS,
+            "dropped_competitor_only_prompts": dropped,
+            "evaluation_note": (
+                f"Answers were manually imported from {answer_source_label} by the account owner. "
+                "Zeteum did not query ChatGPT and made no AI model calls for this report; it "
+                "crawled the sites and graded the pasted answers for brand mentions. Headline "
+                "score uses only questions that do not name your brand."
+            ),
+        }
+
+        audit_store.complete_audit(
+            audit_id,
+            visibility_score=visibility_score,
+            target_mention_rate=target_mention_rate,
+            competitor_scores=competitor_scores,
+            prompts=prompt_results,
+            recommendations=recommendations,
+            crawl_summary=crawl_summary,
+            rewrite_artifacts=[],
         )
     except asyncio.CancelledError:
         raise

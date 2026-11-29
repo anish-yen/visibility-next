@@ -1,11 +1,14 @@
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { DashboardFlow } from "./DashboardFlow";
 
 type Props = {
   email: string;
+  /** Page body under the header; the audit dashboard when omitted. */
+  children?: ReactNode;
 };
 
-export function SignedInHome({ email }: Props) {
+export function SignedInHome({ email, children }: Props) {
   return (
     <div className="min-h-screen bg-white font-[family-name:var(--font-geist-sans)] text-neutral-900 antialiased">
       <header className="sticky top-0 z-10 border-b border-neutral-200 bg-white/85 backdrop-blur-md">
@@ -34,7 +37,7 @@ export function SignedInHome({ email }: Props) {
         </div>
       </header>
       <div className="px-6">
-        <DashboardFlow />
+        {children ?? <DashboardFlow />}
       </div>
     </div>
   );

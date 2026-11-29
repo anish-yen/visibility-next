@@ -35,13 +35,21 @@ function formatBucketLabel(bucket: string): string {
 /** The answer the score was derived from, collapsed by default: it's the
  *  evidence behind a prompt's score, but it's long enough to bury the table
  *  if every row expanded at once. */
-function AnswerDisclosure({ answer }: { answer?: string | null }) {
+function AnswerDisclosure({
+  answer,
+  sourceLabel,
+}: {
+  answer?: string | null;
+  /** Set for manually imported audits, e.g. "ChatGPT Pro". */
+  sourceLabel?: string | null;
+}) {
   if (!answer?.trim()) return null;
+  const noun = sourceLabel ? `${sourceLabel} answer (manually imported)` : "AI answer";
   return (
     <details className="group mt-2">
       <summary className="cursor-pointer list-none text-xs font-medium text-indigo-700 hover:underline">
-        <span className="group-open:hidden">Show AI answer</span>
-        <span className="hidden group-open:inline">Hide AI answer</span>
+        <span className="group-open:hidden">Show {noun}</span>
+        <span className="hidden group-open:inline">Hide {noun}</span>
       </summary>
       <div className="mt-2 max-w-xl whitespace-pre-wrap rounded-lg border border-neutral-200 bg-white p-3 text-xs leading-relaxed text-neutral-700">
         {answer}
@@ -308,12 +316,19 @@ export function DashboardFlow() {
     }
   }
 
+  // Manually imported audits (pasted ChatGPT answers) make no AI calls, so
+  // AI briefs are off for them and every answer is labelled with its source.
+  const manualImport = detail?.crawl_summary?.evaluation_mode === "manual_import";
+  const manualSource = manualImport
+    ? String(detail?.crawl_summary?.answer_source_label || "ChatGPT")
+    : null;
+
   async function onSelectRecommendation(recId: string) {
     if (!activeAuditId) return;
     setSelectedRecId(recId);
     setBriefError(null);
     const rec = detail?.recommendations.find((r) => r.id === recId);
-    if (rec?.brief) return;
+    if (rec?.brief || manualImport) return;
     setBriefLoading(true);
     try {
       const res = await generateBrief(activeAuditId, recId);
@@ -667,10 +682,23 @@ export function DashboardFlow() {
                   </div>
                 ) : null}
               </div>
-              <p className="mt-2 max-w-xl text-sm text-neutral-500">
-                Measured from real Gemini answers to each buyer prompt, graded for
-                brand mentions. Not a live ChatGPT or Perplexity measurement.
-              </p>
+              {manualImport ? (
+                <p className="mt-2 max-w-xl text-sm text-neutral-500">
+                  <span className="mr-2 rounded-full border border-amber-300 bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-800">
+                    Manual import
+                  </span>
+                  Graded from {manualSource} answers you copied in by hand. Zeteum
+                  did not query ChatGPT and made no AI calls for this report.
+                  {detail.crawl_summary?.small_sample ? (
+                    <> Fewer than 4 unbranded questions, so treat the score as rough.</>
+                  ) : null}
+                </p>
+              ) : (
+                <p className="mt-2 max-w-xl text-sm text-neutral-500">
+                  Measured from real Gemini answers to each buyer prompt, graded for
+                  brand mentions. Not a live ChatGPT or Perplexity measurement.
+                </p>
+              )}
               {detail.score_components?.bucket_scores ? (
                 <p className="mt-3 text-xs text-neutral-500">
                   Built from prompt-level mention strength, competitor presence,
@@ -718,7 +746,7 @@ export function DashboardFlow() {
                               {p.explanation}
                             </div>
                           ) : null}
-                          <AnswerDisclosure answer={p.answer} />
+                          <AnswerDisclosure answer={p.answer} sourceLabel={manualSource} />
                         </td>
                         <td className="py-3 pr-4 align-top">
                           <span className="rounded-full border border-neutral-300 bg-neutral-50 px-2.5 py-1 text-xs text-neutral-700 capitalize">
@@ -776,7 +804,7 @@ export function DashboardFlow() {
                                 {p.explanation}
                               </div>
                             ) : null}
-                            <AnswerDisclosure answer={p.answer} />
+                            <AnswerDisclosure answer={p.answer} sourceLabel={manualSource} />
                           </td>
                           <td className="py-3 pr-4 align-top">
                             <span className="rounded-full border border-neutral-300 bg-neutral-50 px-2.5 py-1 text-xs text-neutral-700 capitalize">
@@ -877,7 +905,9 @@ export function DashboardFlow() {
               <div className="rounded-2xl border border-neutral-200 bg-neutral-50 p-8">
                 <h3 className="text-lg font-semibold text-neutral-900">Recommendations</h3>
                 <p className="mt-1 text-sm text-neutral-500">
-                  Ranked by priority score · click to load content brief
+                  {manualImport
+                    ? "Ranked by priority score · AI briefs are off for manual imports"
+                    : "Ranked by priority score · click to load content brief"}
                 </p>
                 <ul className="mt-4 space-y-2">
                   {sortedRecs.map((r) => (
@@ -925,6 +955,11 @@ export function DashboardFlow() {
                 {!selectedRecId ? (
                   <p className="mt-4 text-sm text-neutral-500">
                     Select a recommendation to view or generate a brief.
+                  </p>
+                ) : manualImport && !selectedRec?.brief ? (
+                  <p className="mt-4 text-sm text-neutral-500">
+                    AI content briefs are turned off for manually imported audits,
+                    since they would call Gemini.
                   </p>
                 ) : briefLoading ? (
                   <p className="mt-4 text-sm text-neutral-500">Generating brief…</p>
