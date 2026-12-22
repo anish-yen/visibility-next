@@ -1,0 +1,5 @@
+{"phase": "pause", "fetched": ["comparison", "docs"], "stored_refs": ["comparison", "docs"]}
+{"phase": "resume", "fetched": ["api", "fees", "review"], "stored_refs": ["api", "comparison", "docs", "fees", "review"]}
+{"paired": {"pairs": 3, "planned": 5, "before": 0.6666666666666666, "after": 0.6666666666666666}, "target": "unresolved"}
+{"order": [0, 1, 2, 3, 4], "naive_hit_at": 1, "safe_at": 5, "verdict": "missed", "avoidable_wait_ticks": 0}
+{"order": [2, 3, 4, 0, 1], "naive_hit_at": null, "safe_at": 3, "verdict": "missed", "avoidable_wait_ticks": 2}
