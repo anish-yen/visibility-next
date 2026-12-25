@@ -1,3 +1,32 @@
+# Shared-check cancellation and recovery
+
+This isolated follow-up to the fan-out experiment tests dependency-aware cancellation, including what happens after a process exits. It uses simulated reads with real LangGraph 1.2.16 and disposable local Postgres, not live model calls, external sites, or the Acyclic runtime.
+
+Two fixed 3-of-5 audits share one slow read. Audit A has already passed; audit B is either tied 2–2 (the shared read is still necessary) or already passed at 3–1 (neither slow read is needed).
+
+| Scenario | Live cancellation | Plain resume: reads retried | Guarded resume: reads retried |
+| --- | --- | --- | --- |
+| B tied 2–2 | A-only read | A-only + shared | Shared only |
+| B passed 3–1 | A-only + shared | A-only + shared | None |
+
+Verified in a local run: 4 total simulated reads retried under plain resume versus 1 under the guard; both audits passed in every run. Both unfinished graph nodes still re-entered on resume. The guard prevents the unnecessary simulated I/O, not node re-entry. The exhaustive decision-rule oracle checked all 19,683 partial states with zero mismatches.
+
+## Reproduce the follow-up
+
+From this directory, use Python 3.12 and uv on Linux as an unprivileged user:
+
+```sh
+uv run retry_bench.py
+# Dependency-free exhaustive check:
+python3 retry_bench.py --logic
+```
+
+See [retry_bench.py](retry_bench.py). The script logs each phase as JSON and asserts the expected verdicts, retry sets, and cancellation sets. This is an AI-assisted prototype, not a production integration, a performance benchmark, or evidence about live HTTP cancellation. The fixed binary checks and single coordinator are deliberate constraints.
+
+A possible evaluation task: assess whether agents can identify shared work that can be skipped without changing any decision, and count unnecessary retries separately from answer correctness.
+
+---
+
 # Can missing answers make an audit look better?
 
 Isolated experiment on top of feat/agentic-loop. No changes to the audit runner, no live model calls or external sites. See [the recorded run](trace.jsonl).
